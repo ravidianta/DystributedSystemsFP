@@ -1,0 +1,4 @@
+cryptography>=42
+pytest>=8
+pysyncobj==0.3.17   # Raft baseline only
+matplotlib>=3.8     # charts only (bench/plot.py)

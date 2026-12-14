@@ -1,0 +1,34 @@
+# 4-node local cluster. Copy the node blocks to reach 7 or 10 nodes (n = 3f + 1).
+services:
+  node0:
+    build: .
+    container_name: node0
+    environment:
+      NODE_ID: "0"
+      PORT: "9000"
+      PEERS: "node0:9000,node1:9000,node2:9000,node3:9000"
+    restart: unless-stopped
+  node1:
+    build: .
+    container_name: node1
+    environment:
+      NODE_ID: "1"
+      PORT: "9000"
+      PEERS: "node0:9000,node1:9000,node2:9000,node3:9000"
+    restart: unless-stopped
+  node2:
+    build: .
+    container_name: node2
+    environment:
+      NODE_ID: "2"
+      PORT: "9000"
+      PEERS: "node0:9000,node1:9000,node2:9000,node3:9000"
+    restart: unless-stopped
+  node3:
+    build: .
+    container_name: node3
+    environment:
+      NODE_ID: "3"
+      PORT: "9000"
+      PEERS: "node0:9000,node1:9000,node2:9000,node3:9000"
+    restart: unless-stopped

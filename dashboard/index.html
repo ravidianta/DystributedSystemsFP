@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Central vs Raft vs PBFT: live demo</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --text:#191919; --muted:#666; --line:#e4e4e0;
+          --ok:#008a17; --bad:#c62828; --warn:#b26a00; --accent:#257de0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:12px 20px; border-bottom:1px solid var(--line); background:var(--card); }
+  h1 { font-size:18px; margin:0 0 8px; }
+  .bar { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .bar b { margin-right:6px; }
+  #toast { margin-top:6px; min-height:18px; color:var(--accent); font-weight:600; font-size:13px; }
+  main { padding:16px 20px; display:grid; grid-template-columns:repeat(3, 1fr); gap:16px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; display:flex; flex-direction:column; gap:10px; }
+  h2 { font-size:17px; margin:0; display:flex; justify-content:space-between; align-items:baseline; }
+  h3 { font-size:12px; margin:0; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .muted { color:var(--muted); font-size:12.5px; }
+  .verdict { padding:8px 10px; border-radius:6px; font-weight:700; font-size:15px; }
+  .verdict.ok { background:#e6f4e8; color:var(--ok); }
+  .verdict.bad { background:#fdeaea; color:var(--bad); }
+  .verdict.warn { background:#fff3e0; color:var(--warn); }
+  .tps { font-size:26px; font-weight:700; }
+  .nodes { display:grid; grid-template-columns:repeat(2, 1fr); gap:8px; }
+  .node { border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12.5px; }
+  .node.leader { border:2px solid var(--accent); }
+  .node.down { opacity:.55; background:#fafafa; }
+  .node .t { display:flex; justify-content:space-between; font-weight:600; }
+  .pill { font-size:11px; padding:0 6px; border-radius:9px; font-weight:700; }
+  .pill.up { background:#e6f4e8; color:var(--ok); } .pill.down { background:#fdeaea; color:var(--bad); }
+  .pill.vc { background:#fff3e0; color:var(--warn); }
+  code { font-size:11.5px; }
+  button { font:inherit; font-size:12px; padding:3px 9px; border:1px solid #ccc; background:#fff; border-radius:6px; cursor:pointer; }
+  button:hover:not(:disabled) { background:#f0f0f0; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.danger { border-color:#e3a3a3; color:var(--bad); }
+  .attacks { display:flex; gap:5px; flex-wrap:wrap; }
+  .events { font-size:12px; max-height:220px; overflow:auto; }
+  .ev-evidence_equivocation, .ev-evidence_divergence, .ev-self_divergence { color:var(--bad); font-weight:600; }
+  .ev-view_change_start, .ev-new_view, .ev-view_adopted { color:var(--warn); }
+  .ev-state_transfer { color:var(--ok); }
+  .ev-you { color:var(--accent); }
+  .ev-ejected, .ev-split_view_detected, .ev-bad_inclusion_proof, .ev-i_am_ejected { color:var(--bad); font-weight:700; }
+  .ev-evidence_queued { color:var(--bad); }
+  .pill.ej { background:#191919; color:#fff; }
+  .aud { border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12.5px; }
+  .aud.alarm { border:2px solid var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Same ledger, same load, same attacks: central server vs Raft vs PBFT</h1>
+  <div class="bar"><b>Attack all three at once:</b>
+    <button class="danger" onclick="act('all','kill_leader')">Crash the leader</button>
+    <button onclick="act('all','silent')">Leader stalls (alive, proposes nothing)</button>
+    <button onclick="act('all','censor')">Leader censors accounts 0 and 1</button>
+    <button onclick="act('all','tamper')">One node edits a balance</button>
+    <button onclick="act('pbft','equivocate')">Leader equivocates (PBFT only)</button>
+    <button onclick="act('pbft','splitview')">Node shows auditors a forked history (PBFT only)</button>
+  </div>
+  <div id="toast"></div>
+</header>
+<main id="cols"></main>
+<script>
+const NAMES = {central:'Central server', raft:'Raft (PySyncObj)', pbft:'PBFT (ours)'};
+const ATTACKS = [['kill_leader','Crash leader','danger'], ['silent','Stall leader',''], ['censor','Censor 0,1',''],
+                 ['tamper','Tamper',''], ['equivocate','Equivocate',''],
+                 ['splitview','Split view','']];
+const fmtT = t => new Date(t * 1000).toLocaleTimeString();
+async function act(system, action, node) {
+  const r = await fetch('/api/action', {method:'POST', body: JSON.stringify({system, action, node})});
+  document.getElementById('toast').textContent = (await r.json()).result;
+}
+function verdict(s) {
+  const up = s.nodes.filter(n => n.up).length;
+  if (s.tps === 0) return ['bad', up === 0 ? 'DOWN: no server left' : 'STALLED: nothing commits'];
+  if (s.agreement === false) return ['bad', 'DIVERGED: replicas disagree, nobody noticed'];
+  if (s.stuck.length) return ['warn', `Accounts ${s.stuck.join(', ')} not getting through`];
+  return ['ok', 'Working'];
+}
+function nodeCard(s, n) {
+  const leader = n.up && n.is_leader;
+  const pill = !n.up ? '<span class="pill down">DOWN</span>'
+             : n.ejected ? '<span class="pill ej">EJECTED</span>'
+             : n.status === 'viewchange' ? '<span class="pill vc">VIEW CHANGE</span>' : '<span class="pill up">UP</span>';
+  const info = n.up ? `height ${n.height}${n.view !== undefined && s.system === 'pbft' ? ' · view ' + n.view : ''}
+      ${n.term !== undefined ? ' · term ' + n.term : ''}<br>state <code>${n.digest.slice(0, 10)}</code>`
+      : '<span class="muted">process not running</span>';
+  const btn = n.up ? `<button class="danger" onclick="act('${s.system}','kill',${n.id})">Crash</button>
+                      <button onclick="act('${s.system}','tamper',${n.id})">Tamper</button>`
+                   : `<button onclick="act('${s.system}','start',${n.id})">Restart</button>`;
+  return `<div class="node ${n.up ? '' : 'down'} ${leader ? 'leader' : ''}">
+    <div class="t">Node ${n.id}${leader ? ' · leader' : ''}${n.key_epoch ? ' · replacement #' + n.key_epoch : ''} ${pill}</div>${info}<div style="margin-top:4px">${btn}</div></div>`;
+}
+function column(s) {
+  const [cls, text] = verdict(s);
+  const agree = s.agreement === null ? 'only one copy of the data: nothing to compare against'
+              : s.agreement ? 'all replicas hold the same state' : 'replicas hold DIFFERENT state';
+  return `<section>
+    <h2>${NAMES[s.system]} <span class="muted">${s.n} node${s.n > 1 ? 's' : ''}, tolerates ${s.tolerates}</span></h2>
+    <div class="verdict ${cls}">${text}</div>
+    <div><span class="tps">${s.tps}</span> <span class="muted">committed tx/s</span>
+      ${s.rejected ? `<span class="muted"> · ${s.rejected} rejected</span>` : ''}</div>
+    <div class="muted">${agree}</div>
+    <h3>Attacks on this system</h3>
+    <div class="attacks">${ATTACKS.map(([a, label, c]) =>
+      `<button class="${c}" ${s.applies.includes(a) ? '' : 'disabled title="not applicable to this system"'}
+        onclick="act('${s.system}','${a}')">${label}</button>`).join('')}</div>
+    <h3>Nodes</h3>
+    <div class="nodes">${s.nodes.map(n => nodeCard(s, n)).join('')}</div>
+    ${s.system === 'pbft' ? auditPanel(s) : ''}
+    <h3>Events (newest first)</h3>
+    <div class="events">${s.events.map(e =>
+      `<div class="ev-${e.node === 'you' ? 'you' : e.event}">${fmtT(e.t)} · ${e.node === 'you' ? 'you' : 'node ' + e.node}: <b>${e.event}</b></div>`).join('')
+      || '<span class="muted">no events (this system has no detection or recovery events)</span>'}</div>
+  </section>`;
+}
+function auditPanel(s) {
+  const auds = (s.auditors || []).map((a, k) => !a ? `<div class="aud">Auditor ${k}: not reachable</div>` : `
+    <div class="aud ${a.alarms.length ? 'alarm' : ''}"><b>Auditor ${a.id}</b> watches node ${a.watch_node}
+      <br>verified log size ${a.verified_size} · root <code>${(a.verified_root || '').slice(0, 10)}</code>
+      <br>inclusion proofs ok ${a.proofs_ok}, failed ${a.proofs_bad}
+      ${a.alarms.length ? '<br><b style="color:var(--bad)">' + a.alarms.map(x => x.kind + (x.accused !== undefined ? ' (node ' + x.accused + ')' : '')).join(', ') + '</b>' : ''}</div>`).join('');
+  const conv = (s.convicted || []).map(c => `<div>seq ${c.seq}: node ${c.accused} ejected for <b>${c.kind}</b> (proof ${c.proof})</div>`).join('');
+  return `<h3>Outside auditors (gossip signed tree heads)</h3><div class="nodes">${auds}</div>
+    <h3>Accountability record (on the ledger)</h3>
+    <div class="muted">${conv || 'no misbehaviour proven yet'}${s.replacements ? '<br>' + s.replacements + ' replacement node(s) started automatically' : ''}</div>`;
+}
+async function refresh() {
+  let st;
+  try { st = await (await fetch('/api/state')).json(); } catch { return; }
+  document.getElementById('cols').innerHTML = st.systems.map(column).join('');
+}
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>
